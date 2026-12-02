@@ -2,7 +2,7 @@
 // Офлайн-работа: все файлы игры хранятся в телефоне (сетевая игра, конечно, требует интернета).
 // Открывается сохранённая копия сразу, а свежая подкачивается в фоне, если есть интернет.
 // publish-github.bat при каждой выкладке меняет VERSION - телефон заберёт новые файлы.
-const VERSION = 'mynard-20261201222533';
+const VERSION = 'mynard-20261202220026';
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'rules.js', 'strings.js', 'sound.js', 'online.js', 'ai-worker.js',
   'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png']
   .concat([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((i) => `sounds/dice_roll_${i}.wav`));

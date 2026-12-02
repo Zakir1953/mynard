@@ -223,14 +223,26 @@ function postDelayed(fn, ms) { const id = setTimeout(() => { timers.delete(id); 
 function removeCallbacks() { for (const id of timers) clearTimeout(id); timers.clear(); }
 const linear = (t) => t;
 const decelerate = (f) => (t) => 1 - Math.pow(1 - t, 2 * f);
+// Идущие анимации: если кадры перестали приходить, сторож (watchdog) доводит анимацию до конца.
+const activeAnimations = new Set();
 function animate(duration, interp, onUpdate, onEnd) {
-  const a = { cancelled: false, cancel() { this.cancelled = true; } };
   const start = performance.now();
+  const a = {
+    start, duration, cancelled: false, done: false,
+    cancel() { a.cancelled = true; activeAnimations.delete(a); },
+    finish() {
+      if (a.done || a.cancelled) return;
+      a.done = true;
+      activeAnimations.delete(a);
+      onUpdate(interp(1));
+      if (onEnd) onEnd();
+    },
+  };
+  activeAnimations.add(a);
   function step(now) {
-    if (a.cancelled) return;
-    const f = Math.min(1, (now - start) / duration);
-    onUpdate(interp(f));
-    if (f < 1) requestAnimationFrame(step); else if (onEnd) onEnd();
+    if (a.cancelled || a.done) return;
+    const f = Math.min(1, Math.max(0, (performance.now() - start) / duration));
+    if (f < 1) { onUpdate(interp(f)); requestAnimationFrame(step); } else a.finish();
   }
   requestAnimationFrame(step);
   return a;
@@ -280,10 +292,75 @@ let lastWinner = prefs.getInt('lastWinner', -1);
 
 // фоновый расчёт хода приложения
 const scriptBase = document.currentScript.src;
-const aiWorker = new Worker(new URL('ai-worker.js', scriptBase));
+let aiWorker = null;
 let aiRequestId = 0;
 const aiCallbacks = new Map();
-aiWorker.onmessage = (e) => { const cb = aiCallbacks.get(e.data.id); aiCallbacks.delete(e.data.id); if (cb) cb(e.data.moves); };
+let lastAiRequest = null; // последний запрос: при перезапуске расчёта отправляется снова
+/** Создаёт (или пересоздаёт) фоновый поток расчёта хода. */
+function startAiWorker() {
+  if (aiWorker) aiWorker.terminate();
+  aiWorker = new Worker(new URL('ai-worker.js', scriptBase));
+  aiWorker.onmessage = (e) => { const cb = aiCallbacks.get(e.data.id); aiCallbacks.delete(e.data.id); if (cb) cb(e.data.moves); };
+  aiWorker.onerror = (e) => {
+    e.preventDefault();
+    reportError(`ИИ: ${e.message || 'ошибка расчёта'} (${e.lineno || ''})`);
+    restartAiThinking(true);
+  };
+}
+startAiWorker();
+
+/** Расчёт не ответил или упал: поток перезапускается, запрос повторяется (повторно — без глубокого просчёта). */
+let aiRestarts = 0;
+function restartAiThinking(fast) {
+  startAiWorker();
+  if (!lastAiRequest || aiResultReady) return;
+  aiRestarts++;
+  const q = Object.assign({}, lastAiRequest, { deepBudgetMs: fast || aiRestarts > 1 ? 0 : lastAiRequest.deepBudgetMs });
+  jlog(`сторож: перезапуск расчёта хода (${aiRestarts})`);
+  aiWorker.postMessage(q);
+}
+
+// ---------------------------------------------------------------- журнал партии и ошибки
+// Журнал (как logcat MyNardGame на Android): ходы в нумерации пользователя — 1 = правый нижний угол,
+// низ справа налево 1–12, верх слева направо 13–24 (24 — голова тёмных). Хранится в телефоне.
+let journal = [];
+try { journal = JSON.parse(prefs.get('journal', '[]')) || []; } catch (e) { journal = []; }
+function jlog(line) {
+  const t = new Date();
+  const hh = String(t.getHours()).padStart(2, '0'), mm = String(t.getMinutes()).padStart(2, '0');
+  journal.push(`${hh}:${mm} ${line}`);
+  while (journal.length > 80) journal.shift();
+  try { prefs.set('journal', JSON.stringify(journal)); } catch (e) { /* хранилище переполнено */ }
+}
+/** Номер лунки для пользователя (позиция pos игрока player); 24+ — выброс. */
+function userPoint(player, pos) { return pos >= 24 ? L.offWord : String(24 - (NardState.pointOf(player, pos) + 12) % 24); }
+function movesText(player, moves) { return moves.map((m) => `${userPoint(player, m.from)}→${userPoint(player, m.to)}`).join(' '); }
+function positionText() {
+  const side = (p) => {
+    const parts = [];
+    for (let pos = 0; pos < 24; pos++) if (state.c[p][pos] > 0) parts.push(`${userPoint(p, pos)}:${state.c[p][pos]}`);
+    return parts.join(' ') + ` (${L.offWord} ${state.off[p]})`;
+  };
+  return `${L.you}: ${side(human)} | ${L.pcLabel}: ${side(ai)}`;
+}
+function whoLabel(player) { return player === human ? L.you : online ? opponentLabel() : L.pcLabel; }
+
+let lastErrorShown = 0;
+/** Ошибка программы: в журнал и на экран (не чаще раза в 10 с), чтобы её можно было прислать снимком. */
+function reportError(text) {
+  jlog(`ОШИБКА: ${text}; фаза ${phase}; позиция ${positionText()}`);
+  if (Date.now() - lastErrorShown < 10000) return;
+  lastErrorShown = Date.now();
+  showMessage(L.errorTitle, `${L.errorText}\n${text}\n${phase}, ${diceValues.join('-')}, [${remaining.join(',')}]`);
+}
+window.addEventListener('error', (e) => {
+  reportError(`${e.message || e.error} (${String(e.filename || '').split('/').pop()}:${e.lineno || ''})`);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e.reason;
+  if (r instanceof TypeError && online) return; // обрыв сети в сетевой игре показывается отдельно
+  reportError(`promise: ${r && r.message ? r.message : r}`);
+});
 
 // ---------------------------------------------------------------- экран
 let scale = 1, offsetX = 0, offsetY = 0, rotated = false, viewW = 0, viewH = 0;
@@ -478,7 +555,17 @@ function isDieUsed(index) {
 const rnd6 = () => 1 + Math.floor(Math.random() * 6);
 function removeOne(arr, v) { const i = arr.indexOf(v); if (i >= 0) arr.splice(i, 1); }
 
+// Сторож: момент последнего продвижения партии; ход приложения, брошены ли его кости, где он в проигрыше ходов.
+let lastProgress = Date.now();
+function progress() { lastProgress = Date.now(); }
+let aiTurnThrown = false;
+let aiPlay = null;
+let turnMoves = [];
+let turnEnding = false; // ход человека без вариантов: ждём endTurn (а не розыгрыш первого хода)
+
 function throwDice() {
+  progress();
+  if (currentPlayer === ai && !online) aiTurnThrown = true;
   const d1 = rnd6(), d2 = rnd6();
   diceValues[0] = d1; diceValues[1] = d2;
   remaining = [];
@@ -551,6 +638,8 @@ function animateDice(d1, d2, onEnd) {
 
 // ---------------------------------------------------------------- ход партии
 function beginMoves() {
+  progress();
+  turnMoves = [];
   const d1 = diceValues[0], d2 = diceValues[1];
   remaining = NardRules.diceList(d1, d2);
   headUsed = 0;
@@ -558,7 +647,7 @@ function beginMoves() {
   firstTurn[currentPlayer] = false;
   if (currentPlayer === human) {
     legal = NardRules.legalMoves(state, human, remaining, headUsed, headLimit);
-    if (legal.length === 0) { status = () => L.noMove; phase = Phase.WAIT; postDelayed(endTurn, 1300); }
+    if (legal.length === 0) { status = () => L.noMove; phase = Phase.WAIT; turnEnding = true; postDelayed(endTurn, 1300); }
     else { status = () => L.yourTurn; phase = Phase.PLAYER_MOVE; }
     saveGame();
   } else if (online) {
@@ -578,19 +667,23 @@ function startAiThinking(d1, d2) {
   const generation = gameGeneration;
   const id = ++aiRequestId;
   aiCallbacks.set(id, (moves) => {
-    if (generation !== gameGeneration) return;
+    if (generation !== gameGeneration || aiResultReady) return;
+    progress();
     aiResult = moves; aiResultReady = true;
     startAiMovesIfReady();
   });
-  aiWorker.postMessage({
+  lastAiRequest = {
     id, state: state.toJSON(), me: ai, dice: NardRules.diceList(d1, d2),
     limit: NardRules.headLimit(firstTurn[ai], d1, d2), opponentFirstTurn: firstTurn[human],
     deepBudgetMs: window.AI_FAST ? 0 : AI_DEEP_BUDGET_MS, // AI_FAST - только для автотеста test/play.html
-  });
+  };
+  aiRestarts = 0;
+  aiWorker.postMessage(lastAiRequest);
 }
 
 function startAiMovesIfReady() {
   if (!aiResultReady || !aiDiceSettled || phase !== Phase.AI_TURN) return;
+  progress();
   aiDiceSettled = false;
   if (aiResult.length === 0) { status = () => L.noMove; postDelayed(endTurn, 1300); }
   else { status = () => L.pcTurn; playAiSequence(groupIntoRoutes(aiResult), 0); }
@@ -618,6 +711,8 @@ function groupIntoRoutes(seq) {
 }
 
 function playAiSequence(routes, index) {
+  progress();
+  aiPlay = { routes, index };
   if (phase === Phase.GAME_OVER) return;
   if (index >= routes.length) { postDelayed(endTurn, 500); return; }
   postDelayed(() => animateMove(ai, routes[index], null, null, 450, () => playAiSequence(routes, index + 1)), 280);
@@ -625,9 +720,15 @@ function playAiSequence(routes, index) {
 
 function endTurn() {
   if (phase === Phase.GAME_OVER) return;
+  progress();
+  turnEnding = false;
+  jlog(`${whoLabel(currentPlayer)} ${diceValues[0]}-${diceValues[1]}: ${turnMoves.length ? movesText(currentPlayer, turnMoves) : L.noMove.toLocaleLowerCase(L.locale)}`);
+  turnMoves = [];
+  aiPlay = null;
   const decided = NardRules.decidedResult(state, 1 - currentPlayer);
   if (online && currentPlayer === human) sendMyTurnDone(decided ? decided.winner : null);
   if (decided) {
+    jlog(`${L.decided}: ${decided.winner === human ? L.win : L.loss}${decided.mars ? ', ' + L.mars : ''}`);
     phase = Phase.GAME_OVER;
     wins[decided.winner]++;
     lastWinner = decided.winner;
@@ -644,6 +745,7 @@ function endTurn() {
   legal = [];
   if (currentPlayer === ai) {
     phase = Phase.AI_TURN;
+    aiTurnThrown = false;
     setOpponentStatus();
     if (!online) postDelayed(throwDice, 450);
   } else {
@@ -655,10 +757,14 @@ function endTurn() {
 }
 
 function applyMove(player, m) {
+  progress();
   state.apply(player, m);
+  turnMoves.push(m);
   removeOne(remaining, m.die);
   if (m.from === 0) headUsed++;
   if (state.off[player] === 15) {
+    jlog(`${whoLabel(player)} ${diceValues[0]}-${diceValues[1]}: ${movesText(player, turnMoves)} — ${player === human ? L.win : L.loss}`);
+    turnMoves = [];
     phase = Phase.GAME_OVER;
     wins[player]++;
     lastWinner = player;
@@ -675,7 +781,7 @@ function applyMove(player, m) {
 function afterPlayerMove() {
   if (phase === Phase.GAME_OVER) { invalidate(); return; }
   legal = remaining.length === 0 ? [] : NardRules.legalMoves(state, human, remaining, headUsed, headLimit);
-  if (legal.length === 0) { phase = Phase.WAIT; postDelayed(endTurn, 450); }
+  if (legal.length === 0) { phase = Phase.WAIT; turnEnding = true; postDelayed(endTurn, 450); }
   saveGame();
   invalidate();
 }
@@ -707,6 +813,7 @@ function showMenu() {
   if (o) {
     showMessage(L.onlineTitle, L.onlineMenuText(o.code, wins[human], opponentLabel(), wins[ai]), [
       Btn(L.leaveOnline, { action: leaveOnline }),
+      Btn(L.journal, { action: showJournal }),
       Btn(L.language, { action: showLanguages }),
       Btn(L.close, { primary: true }),
     ], { columns: 1 });
@@ -716,10 +823,18 @@ function showMenu() {
       Btn(L.createOnline, { action: () => ensureName(createOnline) }),
       Btn(L.joinByCode, { action: () => ensureName(() => askCode()) }),
       Btn(L.newGamePc, { action: askNewMatch }),
+      Btn(L.journal, { action: showJournal }),
       Btn(L.language, { action: showLanguages }),
       Btn(L.close, { primary: true }),
     ], { columns: 1 });
   }
+}
+
+/** Журнал партии: последние ходы и текущая позиция (в нумерации лунок пользователя). */
+function showJournal() {
+  const lines = journal.slice(-9);
+  showMessage(L.journal, (lines.length ? lines.join('\n') + '\n' : '') + positionText(),
+    [Btn(L.close, { primary: true, action: showMenu })], { width: 640 });
 }
 
 function showLanguages() {
@@ -1315,11 +1430,11 @@ function restoreGame() {
       case Phase.PLAYER_MOVE: case Phase.WAIT:
         currentPlayer = human; placeDice();
         legal = remaining.length === 0 ? [] : NardRules.legalMoves(state, human, remaining, headUsed, headLimit);
-        if (legal.length === 0) { phase = Phase.WAIT; postDelayed(endTurn, 600); }
+        if (legal.length === 0) { phase = Phase.WAIT; turnEnding = true; postDelayed(endTurn, 600); }
         else { phase = Phase.PLAYER_MOVE; status = () => L.yourTurn; }
         break;
       case Phase.AI_TURN:
-        currentPlayer = ai; phase = Phase.AI_TURN; status = () => L.pcTurn; postDelayed(throwDice, 700);
+        currentPlayer = ai; phase = Phase.AI_TURN; aiTurnThrown = false; status = () => L.pcTurn; postDelayed(throwDice, 700);
         break;
       case Phase.PLAYER_ROLL:
         currentPlayer = human; phase = Phase.PLAYER_ROLL; status = () => L.yourTurn;
@@ -1355,7 +1470,11 @@ function newGame() {
   subStatus = () => '';
   if (lastWinner === -1) { currentPlayer = human; phase = Phase.OPENING; status = () => L.whoFirst; }
   else if (lastWinner === human) { currentPlayer = human; phase = Phase.PLAYER_ROLL; status = () => L.yourTurn; }
-  else { currentPlayer = ai; phase = Phase.AI_TURN; status = () => L.pcTurn; postDelayed(throwDice, 700); }
+  else { currentPlayer = ai; phase = Phase.AI_TURN; aiTurnThrown = false; status = () => L.pcTurn; postDelayed(throwDice, 700); }
+  jlog(`— ${L.newGameTitle} —`);
+  turnMoves = [];
+  aiPlay = null;
+  progress();
   saveGame();
   invalidate();
 }
@@ -1532,11 +1651,14 @@ function finishDrag(x, y) {
 
 function cancelDrag() { dragFrom = -1; dragTargets = []; hiddenPlayer = -1; hiddenPoint = -1; invalidate(); }
 
+// Касание, которое сейчас обрабатывается. Новое касание принимается всегда, кроме второго пальца во время
+// перетаскивания: если Safari не сообщил об отпускании прошлого пальца, игра не должна «глохнуть».
 let activePointer = null;
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
-  DiceSound.unlock();
-  if (activePointer !== null) return;
+  try { DiceSound.unlock(); } catch (err) { /* звук не обязателен */ }
+  if (activePointer !== null && activePointer !== e.pointerId && dragFrom >= 0) return;
+  if (activePointer !== null && dragFrom >= 0) cancelDrag();
   activePointer = e.pointerId;
   const [x, y] = toBoard(e.clientX, e.clientY);
   if (message) return;
@@ -1573,6 +1695,35 @@ canvas.addEventListener('pointerup', (e) => {
   }
 });
 canvas.addEventListener('pointercancel', (e) => { if (e.pointerId === activePointer) { activePointer = null; cancelDrag(); } });
+
+// ---------------------------------------------------------------- сторож
+// Раз в секунду: застрявшая анимация доводится до конца; ход приложения, который не продвигается,
+// продолжается с того места, где остановился; ход человека без вариантов завершается.
+function watchdog() {
+  const now = performance.now();
+  for (const a of [...activeAnimations]) {
+    if (now - a.start > a.duration + 1500) { jlog('сторож: анимация доведена до конца'); a.finish(); }
+  }
+  if (online || message || fly || diceThrowing || dragFrom >= 0) return;
+  const idle = Date.now() - lastProgress;
+  if (phase === Phase.AI_TURN && idle > 20000) {
+    progress();
+    if (!aiTurnThrown) { jlog('сторож: бросок приложения'); throwDice(); }
+    else if (!aiResultReady) restartAiThinking(false);
+    else if (aiPlay && aiPlay.index < aiPlay.routes.length) {
+      jlog('сторож: продолжение хода приложения');
+      // маршрут, на котором оборвалось, засчитывается, если его шаги ещё не сделаны
+      playAiSequence(aiPlay.routes, aiPlay.index);
+    } else if (aiDiceSettled || aiPlay) { jlog('сторож: передача хода'); aiDiceSettled = true; if (!aiPlay) startAiMovesIfReady(); else endTurn(); }
+    else { aiDiceSettled = true; startAiMovesIfReady(); }
+    invalidate();
+  } else if (phase === Phase.WAIT && turnEnding && idle > 8000) {
+    progress();
+    jlog('сторож: завершение хода без вариантов');
+    endTurn();
+  }
+}
+setInterval(watchdog, 1000);
 document.addEventListener('gesturestart', (e) => e.preventDefault());
 
 // ---------------------------------------------------------------- запуск
@@ -1586,7 +1737,7 @@ document.addEventListener('gesturestart', (e) => e.preventDefault());
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 200));
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') invalidate(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { progress(); invalidate(); } });
 resize();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

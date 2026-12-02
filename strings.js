@@ -38,6 +38,8 @@ const Ru = {
   wait: 'ЖДАТЬ', gameDeleted: 'игра удалена', noServerConn: 'нет связи с сервером', codeFailed: 'не удалось подобрать код',
   gameNotFound: (code) => `игра с кодом ${code} не найдена`, gameFull: 'в этой игре уже два игрока',
   rotate: 'Поверните телефон горизонтально',
+  journal: 'ЖУРНАЛ', you: 'Вы', offWord: 'выброс', errorTitle: 'ОШИБКА',
+  errorText: 'Сделайте, пожалуйста, снимок экрана и пришлите разработчику.',
 };
 
 const En = {
@@ -75,6 +77,8 @@ const En = {
   wait: 'WAIT', gameDeleted: 'the game was deleted', noServerConn: 'no connection to the server', codeFailed: "couldn't pick a free code",
   gameNotFound: (code) => `no game with code ${code}`, gameFull: 'this game already has two players',
   rotate: 'Turn your phone sideways',
+  journal: 'GAME LOG', you: 'You', offWord: 'off', errorTitle: 'ERROR',
+  errorText: 'Please take a screenshot and send it to the developer.',
 };
 
 const Az = {
@@ -112,6 +116,8 @@ const Az = {
   wait: 'GÖZLƏ', gameDeleted: 'oyun silinib', noServerConn: 'serverlə əlaqə yoxdur', codeFailed: 'boş kod tapılmadı',
   gameNotFound: (code) => `${code} kodlu oyun tapılmadı`, gameFull: 'bu oyunda artıq iki oyunçu var',
   rotate: 'Telefonu üfüqi vəziyyətə çevirin',
+  journal: 'JURNAL', you: 'Siz', offWord: 'çıxış', errorTitle: 'XƏTA',
+  errorText: 'Zəhmət olmasa ekranın şəklini çəkib tərtibatçıya göndərin.',
 };
 
 const Tr = {
@@ -149,6 +155,8 @@ const Tr = {
   wait: 'BEKLE', gameDeleted: 'oyun silindi', noServerConn: 'sunucuya bağlanılamıyor', codeFailed: 'boş kod bulunamadı',
   gameNotFound: (code) => `${code} kodlu oyun bulunamadı`, gameFull: 'bu oyunda zaten iki oyuncu var',
   rotate: 'Telefonu yatay çevirin',
+  journal: 'GÜNLÜK', you: 'Siz', offWord: 'çıkış', errorTitle: 'HATA',
+  errorText: 'Lütfen ekran görüntüsü alıp geliştiriciye gönderin.',
 };
 
 const Lang = {
